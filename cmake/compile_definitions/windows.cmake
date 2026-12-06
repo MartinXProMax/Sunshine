@@ -97,6 +97,7 @@ list(PREPEND PLATFORM_LIBRARIES
         dxgi
         iphlpapi
         ksuser
+        mmdevapi
         libssp.a
         libstdc++.a
         libwinpthread.a

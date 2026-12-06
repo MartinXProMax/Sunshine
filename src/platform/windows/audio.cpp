@@ -6,6 +6,7 @@
 
 // standard includes
 #include <array>
+#include <cstdlib>
 #include <format>
 #include <functional>
 #include <type_traits>
@@ -413,6 +414,115 @@ namespace platf::audio {
   }
 
   /**
+   * @brief Completion handler for ActivateAudioInterfaceAsync; must be agile or activation fails.
+   */
+  class activate_handler_t final: public IActivateAudioInterfaceCompletionHandler, public IAgileObject {
+  public:
+    handle_t done {CreateEventA(nullptr, TRUE, FALSE, nullptr)};  ///< Signaled once activation finished.
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+      return 1;
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+      return 1;
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, VOID **out) override {  // NOSONAR(cpp:S5008): COM ABI.
+      if (riid == IID_IUnknown || riid == IID_IActivateAudioInterfaceCompletionHandler) {
+        *out = static_cast<IActivateAudioInterfaceCompletionHandler *>(this);
+        return S_OK;
+      }
+      if (riid == IID_IAgileObject) {
+        *out = static_cast<IAgileObject *>(this);
+        return S_OK;
+      }
+      *out = nullptr;
+      return E_NOINTERFACE;
+    }
+
+    HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation *) override {
+      SetEvent(done.get());
+      return S_OK;
+    }
+  };
+
+  /**
+   * @brief CoView: capture only what one process tree plays (Windows 10 2004+), so the sharer's
+   *        voice chat, notifications and the CoView viewer itself stay out of the stream.
+   *
+   * @param pid Process that owns the shared window.
+   * @param format Channel layout to capture.
+   * @return Initialized loopback client, or nullptr if process loopback is unavailable.
+   */
+  audio_client_t make_process_audio_client(DWORD pid, const format_t &format) {
+    // Same layout as AUDIOCLIENT_ACTIVATION_PARAMS, whose header (audioclientactivationparams.h) mingw-w64 lacks:
+    // ActivationType = PROCESS_LOOPBACK, TargetProcessId, ProcessLoopbackMode = INCLUDE_TARGET_PROCESS_TREE
+    struct {
+      DWORD activation_type;
+      DWORD target_pid;
+      DWORD loopback_mode;
+    } params {1, pid, 0};
+
+    PROPVARIANT activate_params {};
+    activate_params.vt = VT_BLOB;
+    activate_params.blob.cbSize = sizeof(params);
+    activate_params.blob.pBlobData = reinterpret_cast<BYTE *>(&params);
+
+    auto handler = new activate_handler_t;
+    IActivateAudioInterfaceAsyncOperation *op = nullptr;
+    auto status = ActivateAudioInterfaceAsync(L"VAD\\Process_Loopback", IID_IAudioClient, &activate_params, handler, &op);
+    if (FAILED(status)) {
+      delete handler;
+      BOOST_LOG(warning) << "CoView: process audio capture unavailable [0x"sv << util::hex(status).to_string_view() << ']';
+      return nullptr;
+    }
+    if (WaitForSingleObject(handler->done.get(), 5000) != WAIT_OBJECT_0) {
+      // shortcut: handler and op leak, since the pending activation still holds them; it never hung in testing
+      BOOST_LOG(warning) << "CoView: process audio capture activation timed out"sv;
+      return nullptr;
+    }
+
+    HRESULT activate_status = E_FAIL;
+    IUnknown *activated = nullptr;
+    op->GetActivateResult(&activate_status, &activated);
+    op->Release();
+    delete handler;
+
+    audio_client_t audio_client;
+    if (SUCCEEDED(activate_status) && activated) {
+      activated->QueryInterface(IID_IAudioClient, (void **) &audio_client);
+    }
+    if (activated) {
+      activated->Release();
+    }
+    if (!audio_client) {
+      BOOST_LOG(warning) << "CoView: couldn't activate process audio capture [0x"sv << util::hex(activate_status).to_string_view() << ']';
+      return nullptr;
+    }
+
+    // Process loopback has no mix format to query; Windows converts to the format we ask for.
+    WAVEFORMATEXTENSIBLE capture_waveformat =
+      create_waveformat(sample_format_e::f32, format.channel_count, format.capture_waveformat_channel_mask);
+    status = audio_client->Initialize(
+      AUDCLNT_SHAREMODE_SHARED,
+      AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+      0,
+      0,
+      (LPWAVEFORMATEX) &capture_waveformat,
+      nullptr
+    );
+    if (FAILED(status)) {
+      BOOST_LOG(warning) << "CoView: couldn't initialize process audio capture [0x"sv << util::hex(status).to_string_view() << ']';
+      return nullptr;
+    }
+
+    BOOST_LOG(info) << "CoView: capturing audio of process "sv << pid << " and its children as "sv
+                    << logging::bracket(waveformat_to_pretty_string(capture_waveformat));
+    return audio_client;
+  }
+
+  /**
    * @brief Query the default Windows render endpoint.
    *
    * @param device_enum Windows multimedia device enumerator.
@@ -637,26 +747,46 @@ namespace platf::audio {
         return -1;
       }
 
-      select_capture_device(std::move(capture_device));
-
-      if (!device) {
-        return -1;
+      // CoView: when sharing one window, record only its process; fall back to the whole device
+      if (const char *hwnd_env = std::getenv("COVIEW_CAPTURE_HWND"); hwnd_env && *hwnd_env) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(std::strtoull(hwnd_env, nullptr, 10))), &pid);
+        for (const auto &format : formats) {
+          if (pid && format.channel_count == channels_out) {
+            audio_client = make_process_audio_client(pid, format);
+            break;
+          }
+        }
+        if (audio_client) {
+          channels = channels_out;
+          follows_default_device = false;  // process loopback follows the process to whatever device it plays on
+        } else {
+          BOOST_LOG(warning) << "CoView: recording all system audio instead of the shared window's"sv;
+        }
       }
 
-      for (const auto &format : formats) {
-        if (format.channel_count != channels_out) {
-          BOOST_LOG(debug) << "Skipping audio format ["sv << format.name << "] with channel count ["sv
-                           << format.channel_count << " != "sv << channels_out << ']';
-          continue;
+      if (!audio_client) {
+        select_capture_device(std::move(capture_device));
+
+        if (!device) {
+          return -1;
         }
 
-        BOOST_LOG(debug) << "Trying audio format ["sv << format.name << ']';
-        audio_client = make_audio_client(device, format);
+        for (const auto &format : formats) {
+          if (format.channel_count != channels_out) {
+            BOOST_LOG(debug) << "Skipping audio format ["sv << format.name << "] with channel count ["sv
+                             << format.channel_count << " != "sv << channels_out << ']';
+            continue;
+          }
 
-        if (audio_client) {
-          BOOST_LOG(debug) << "Found audio format ["sv << format.name << ']';
-          channels = channels_out;
-          break;
+          BOOST_LOG(debug) << "Trying audio format ["sv << format.name << ']';
+          audio_client = make_audio_client(device, format);
+
+          if (audio_client) {
+            BOOST_LOG(debug) << "Found audio format ["sv << format.name << ']';
+            channels = channels_out;
+            break;
+          }
         }
       }
 
@@ -665,7 +795,7 @@ namespace platf::audio {
         return -1;
       }
 
-      REFERENCE_TIME default_latency;
+      REFERENCE_TIME default_latency = 100000;  // 10 ms, if the client can't tell (process loopback)
       audio_client->GetDevicePeriod(&default_latency, nullptr);
       default_latency_ms = default_latency / 1000;
       continuous_audio = continuous;
