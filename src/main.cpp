@@ -465,6 +465,9 @@ int main(int argc, char *argv[]) {
   if (video::probe_encoders()) {
     BOOST_LOG(error) << "Video failed to find working encoder"sv;
   }
+  // CoView starts Sunshine right before the first viewer connects: mark the encoders as fresh,
+  // or that first launch re-probes them all (~3 s) to guard against boot-time races
+  platf::needs_encoder_reenumeration();
 
   if (http::init()) {
     BOOST_LOG(fatal) << "HTTP interface failed to initialize"sv;
