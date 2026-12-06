@@ -61,4 +61,11 @@ namespace platf {
    * @return true if version info was successfully extracted, false otherwise.
    */
   bool getFileVersionInfo(const std::filesystem::path &file_path, std::string &version_str);
+
+  /**
+   * @brief CoView: the window to share. CoView writes its HWND (decimal) to the file named by
+   * COVIEW_CAPTURE_FILE and rewrites it to switch windows mid-share.
+   * @return The window, or nullptr when not running under CoView or the file can't be read.
+   */
+  HWND coview_shared_window();
 }  // namespace platf

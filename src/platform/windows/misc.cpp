@@ -17,6 +17,7 @@
 #include <csignal>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <iomanip>
 #include <iterator>
 #include <set>
@@ -1906,5 +1907,15 @@ namespace platf {
 
   std::string resolve_render_device() {
     return {};
+  }
+
+  HWND coview_shared_window() {
+    const char *path = std::getenv("COVIEW_CAPTURE_FILE");
+    if (!path || !*path) {
+      return nullptr;
+    }
+    std::uint64_t hwnd = 0;
+    std::ifstream(path) >> hwnd;
+    return reinterpret_cast<HWND>(static_cast<std::uintptr_t>(hwnd));
   }
 }  // namespace platf

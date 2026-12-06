@@ -766,6 +766,8 @@ namespace platf::dxgi {
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame consumed_frame {nullptr};
     SRWLOCK frame_lock = SRWLOCK_INIT;
     CONDITION_VARIABLE frame_present_cv;
+    HWND captured_hwnd = nullptr;  ///< CoView: the shared window, or nullptr when capturing a monitor
+    std::chrono::steady_clock::time_point next_switch_check;  ///< CoView: when to look for a newly picked window
 
     void on_frame_arrived(winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool const &sender, winrt::Windows::Foundation::IInspectable const &);
 

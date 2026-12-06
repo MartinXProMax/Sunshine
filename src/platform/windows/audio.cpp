@@ -6,7 +6,6 @@
 
 // standard includes
 #include <array>
-#include <cstdlib>
 #include <format>
 #include <functional>
 #include <type_traits>
@@ -21,6 +20,7 @@
 #include <synchapi.h>
 
 // local includes
+#include "misc.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -748,9 +748,9 @@ namespace platf::audio {
       }
 
       // CoView: when sharing one window, record only its process; fall back to the whole device
-      if (const char *hwnd_env = std::getenv("COVIEW_CAPTURE_HWND"); hwnd_env && *hwnd_env) {
+      if (HWND hwnd = coview_shared_window()) {
         DWORD pid = 0;
-        GetWindowThreadProcessId(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(std::strtoull(hwnd_env, nullptr, 10))), &pid);
+        GetWindowThreadProcessId(hwnd, &pid);
         for (const auto &format : formats) {
           if (pid && format.channel_count == channels_out) {
             audio_client = make_process_audio_client(pid, format);
@@ -759,6 +759,7 @@ namespace platf::audio {
         }
         if (audio_client) {
           channels = channels_out;
+          coview_pid = pid;
           follows_default_device = false;  // process loopback follows the process to whatever device it plays on
         } else {
           BOOST_LOG(warning) << "CoView: recording all system audio instead of the shared window's"sv;
@@ -891,6 +892,15 @@ namespace platf::audio {
 
       block_aligned_t block_aligned;
 
+      // CoView: the sharer switched to a window of another process; record that one instead
+      if (coview_pid && std::chrono::steady_clock::now() >= next_switch_check) {
+        next_switch_check = std::chrono::steady_clock::now() + 250ms;
+        DWORD pid = 0;
+        if (HWND hwnd = coview_shared_window(); hwnd && GetWindowThreadProcessId(hwnd, &pid) && pid != coview_pid) {
+          return capture_e::reinit;
+        }
+      }
+
       // Check if the default audio device has changed
       if (endpt_notification.check_default_render_device_changed()) {
         // Invoke the audio_control_t's callback if it wants one
@@ -991,6 +1001,8 @@ namespace platf::audio {
     int channels;  ///< Number of channels in the capture format.
     bool continuous_audio;  ///< Whether audio packets continue during silence.
     bool follows_default_device;  ///< Whether capture follows the default render device rather than an explicit sink.
+    DWORD coview_pid = 0;  ///< CoView: process whose audio is recorded, 0 when recording the whole device
+    std::chrono::steady_clock::time_point next_switch_check;  ///< CoView: when to look for a newly picked window
 
     HANDLE mmcss_task_handle = nullptr;  ///< MMCSS task handle for the audio capture thread.
   };

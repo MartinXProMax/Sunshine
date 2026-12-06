@@ -127,17 +127,18 @@ namespace platf::dxgi {
     display->output->GetDesc(&output_desc);
 
     auto monitor_factory = winrt::get_activation_factory<winrt::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-    // CoView: capture one window (its HWND, in decimal) instead of the whole monitor
-    if (const char *hwnd_env = std::getenv("COVIEW_CAPTURE_HWND"); hwnd_env && *hwnd_env) {
-      auto hwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(std::strtoull(hwnd_env, nullptr, 10)));
-      if (monitor_factory == nullptr || !IsWindow(hwnd) || FAILED(status = monitor_factory->CreateForWindow(hwnd, winrt::guid_of<winrt::IGraphicsCaptureItem>(), winrt::put_abi(item)))) {
-        BOOST_LOG(error) << "CoView: failed to capture window "sv << hwnd_env << " [0x"sv << util::hex(status).to_string_view() << ']';
+    // CoView: capture the shared window instead of the whole monitor
+    if (std::getenv("COVIEW_CAPTURE_FILE")) {
+      captured_hwnd = coview_shared_window();
+      auto id = reinterpret_cast<std::uintptr_t>(captured_hwnd);
+      if (monitor_factory == nullptr || !IsWindow(captured_hwnd) || FAILED(status = monitor_factory->CreateForWindow(captured_hwnd, winrt::guid_of<winrt::IGraphicsCaptureItem>(), winrt::put_abi(item)))) {
+        BOOST_LOG(error) << "CoView: failed to capture window "sv << id << " [0x"sv << util::hex(status).to_string_view() << ']';
         return -1;
       }
       // The frames are the window's size, so the image pool and encoder input must be too
       display->width = display->width_before_rotation = item.Size().Width;
       display->height = display->height_before_rotation = item.Size().Height;
-      BOOST_LOG(info) << "CoView: capturing window "sv << hwnd_env << " at "sv << display->width << 'x' << display->height;
+      BOOST_LOG(info) << "CoView: capturing window "sv << id << " at "sv << display->width << 'x' << display->height;
     } else if (monitor_factory == nullptr || FAILED(status = monitor_factory->CreateForMonitor(output_desc.Monitor, winrt::guid_of<winrt::IGraphicsCaptureItem>(), winrt::put_abi(item)))) {
       BOOST_LOG(error) << "Screen capture is not supported on this device for this release of Windows: failed to acquire display: [0x"sv << util::hex(status).to_string_view() << ']';
       return -1;
@@ -216,6 +217,15 @@ namespace platf::dxgi {
   capture_e wgc_capture_t::next_frame(std::chrono::milliseconds timeout, ID3D11Texture2D **out, uint64_t &out_time) {
     // this CONSUMER runs in the capture thread
     release_frame();
+
+    // CoView: the sharer picked another window; reinit captures it without dropping the viewers
+    if (captured_hwnd && std::chrono::steady_clock::now() >= next_switch_check) {
+      next_switch_check = std::chrono::steady_clock::now() + 250ms;
+      if (auto hwnd = coview_shared_window(); hwnd && hwnd != captured_hwnd) {
+        BOOST_LOG(info) << "CoView: switching to window "sv << reinterpret_cast<std::uintptr_t>(hwnd);
+        return capture_e::reinit;
+      }
+    }
 
     AcquireSRWLockExclusive(&frame_lock);
     if (produced_frame == nullptr && SleepConditionVariableSRW(&frame_present_cv, &frame_lock, timeout.count(), 0) == 0) {

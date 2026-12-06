@@ -3523,7 +3523,7 @@ namespace video {
     }
 
     // Test HDR and YUV444 support
-    if (std::getenv("COVIEW_CAPTURE_HWND")) {
+    if (std::getenv("COVIEW_CAPTURE_FILE")) {
       // CoView streams SDR 4:2:0 only, so skip ~3 s of HDR/4:4:4 probing on every share start
       auto sdr_only = [](auto &flag_map) {
         flag_map[encoder_t::YUV444] = false;
