@@ -235,6 +235,15 @@ namespace platf::dxgi {
       return capture_e::timeout;
     }
 
+    // CoView: a shared window can be resized, but frames keep the pool's size (cropped or padded);
+    // reinit so capture, scaling and encoding restart at the window's new size
+    auto content = consumed_frame.ContentSize();
+    auto pool = consumed_frame.Surface().Description();
+    if (content.Width > 0 && content.Height > 0 && (content.Width != pool.Width || content.Height != pool.Height)) {
+      BOOST_LOG(info) << "CoView: window resized to "sv << content.Width << 'x' << content.Height;
+      return capture_e::reinit;
+    }
+
     auto capture_access = consumed_frame.Surface().as<winrt::IDirect3DDxgiInterfaceAccess>();
     if (capture_access == nullptr) {
       return capture_e::capture_error;
