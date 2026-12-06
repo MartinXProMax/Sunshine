@@ -448,7 +448,7 @@ namespace platf::audio {
   };
 
   /**
-   * @brief CoView: capture only what one process tree plays (Windows 10 2004+), so the sharer's
+   * @brief CoView: capture only what one process tree plays (Windows 11 / build 20348+), so the sharer's
    *        voice chat, notifications and the CoView viewer itself stay out of the stream.
    *
    * @param pid Process that owns the shared window.
