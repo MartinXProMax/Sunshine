@@ -1698,6 +1698,16 @@ namespace nvhttp {
         BOOST_LOG(debug) << subject_name.data() << " -- "sv << (verified ? "verified"sv : "denied"sv);
       });
 
+      // CoView adds room members by rewriting file_state while we run; re-read it before rejecting a client
+      bool known_client;
+      {
+        std::lock_guard lock {client_auth_mutex()};
+        known_client = verify_client_certificate(x509.get()) == nullptr;
+      }
+      if (!known_client) {
+        load_state();
+      }
+
       std::lock_guard lock {client_auth_mutex()};
       auto err_str = verify_client_certificate(x509.get());
       if (err_str) {

@@ -127,7 +127,18 @@ namespace platf::dxgi {
     display->output->GetDesc(&output_desc);
 
     auto monitor_factory = winrt::get_activation_factory<winrt::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-    if (monitor_factory == nullptr || FAILED(status = monitor_factory->CreateForMonitor(output_desc.Monitor, winrt::guid_of<winrt::IGraphicsCaptureItem>(), winrt::put_abi(item)))) {
+    // CoView: capture one window (its HWND, in decimal) instead of the whole monitor
+    if (const char *hwnd_env = std::getenv("COVIEW_CAPTURE_HWND"); hwnd_env && *hwnd_env) {
+      auto hwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(std::strtoull(hwnd_env, nullptr, 10)));
+      if (monitor_factory == nullptr || !IsWindow(hwnd) || FAILED(status = monitor_factory->CreateForWindow(hwnd, winrt::guid_of<winrt::IGraphicsCaptureItem>(), winrt::put_abi(item)))) {
+        BOOST_LOG(error) << "CoView: failed to capture window "sv << hwnd_env << " [0x"sv << util::hex(status).to_string_view() << ']';
+        return -1;
+      }
+      // The frames are the window's size, so the image pool and encoder input must be too
+      display->width = display->width_before_rotation = item.Size().Width;
+      display->height = display->height_before_rotation = item.Size().Height;
+      BOOST_LOG(info) << "CoView: capturing window "sv << hwnd_env << " at "sv << display->width << 'x' << display->height;
+    } else if (monitor_factory == nullptr || FAILED(status = monitor_factory->CreateForMonitor(output_desc.Monitor, winrt::guid_of<winrt::IGraphicsCaptureItem>(), winrt::put_abi(item)))) {
       BOOST_LOG(error) << "Screen capture is not supported on this device for this release of Windows: failed to acquire display: [0x"sv << util::hex(status).to_string_view() << ']';
       return -1;
     }
