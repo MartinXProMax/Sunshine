@@ -297,6 +297,16 @@ TEST(WindowsAudioTest, PreservesVirtualSpeakerFormatPreferenceAndChannelMasks) {
   EXPECT_TRUE(platf::audio::tests::virtual_sink_waveformats(4).empty());
 }
 
+TEST(WindowsAudioTest, MissingCoViewWindowNeverUsesDeviceLoopback) {
+  fake_device_enumerator_t enumerator {L"assigned-id"};
+  const auto *path = std::getenv("COVIEW_CAPTURE_FILE");
+  const std::string previous = path ? path : "";
+  ASSERT_EQ(_putenv_s("COVIEW_CAPTURE_FILE", "NUL"), 0);
+  EXPECT_FALSE(platf::audio::tests::microphone_available("assigned-id", "configured-id", &enumerator));
+  EXPECT_EQ(_putenv_s("COVIEW_CAPTURE_FILE", previous.c_str()), 0);
+  EXPECT_EQ(enumerator.get_device_calls, 0);
+}
+
 TEST(WindowsAudioTest, AssignedSinkTakesPriorityOverConfiguredSink) {
   fake_device_enumerator_t enumerator {L"assigned-id"};
 

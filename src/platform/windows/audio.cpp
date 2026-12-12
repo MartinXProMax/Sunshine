@@ -6,6 +6,7 @@
 
 // standard includes
 #include <array>
+#include <cstdlib>
 #include <format>
 #include <functional>
 #include <type_traits>
@@ -707,7 +708,7 @@ namespace platf::audio {
     }
 
     /**
-     * @brief Initialize WASAPI capture for the selected audio endpoint.
+     * @brief Initialize WASAPI capture, strictly process-only when CoView selects a window.
      *
      * @param sample_rate Audio sample rate in hertz.
      * @param frame_size Number of samples captured per audio frame.
@@ -747,26 +748,25 @@ namespace platf::audio {
         return -1;
       }
 
-      // CoView: when sharing one window, record only its process; fall back to the whole device
-      if (HWND hwnd = coview_shared_window()) {
+      // A missing target or failed process loopback must never widen the capture scope.
+      if (std::getenv("COVIEW_CAPTURE_FILE")) {
         DWORD pid = 0;
-        GetWindowThreadProcessId(hwnd, &pid);
+        if (HWND hwnd = coview_shared_window()) {
+          GetWindowThreadProcessId(hwnd, &pid);
+        }
         for (const auto &format : formats) {
           if (pid && format.channel_count == channels_out) {
             audio_client = make_process_audio_client(pid, format);
             break;
           }
         }
-        if (audio_client) {
-          channels = channels_out;
-          coview_pid = pid;
-          follows_default_device = false;  // process loopback follows the process to whatever device it plays on
-        } else {
-          BOOST_LOG(warning) << "CoView: recording all system audio instead of the shared window's"sv;
+        if (!audio_client) {
+          return -1;
         }
-      }
-
-      if (!audio_client) {
+        channels = channels_out;
+        coview_pid = pid;
+        follows_default_device = false;  // process loopback follows the process to whatever device it plays on
+      } else {
         select_capture_device(std::move(capture_device));
 
         if (!device) {
@@ -896,7 +896,7 @@ namespace platf::audio {
       if (coview_pid && std::chrono::steady_clock::now() >= next_switch_check) {
         next_switch_check = std::chrono::steady_clock::now() + 250ms;
         DWORD pid = 0;
-        if (HWND hwnd = coview_shared_window(); hwnd && GetWindowThreadProcessId(hwnd, &pid) && pid != coview_pid) {
+        if (HWND hwnd = coview_shared_window(); !hwnd || !GetWindowThreadProcessId(hwnd, &pid) || pid != coview_pid) {
           return capture_e::reinit;
         }
       }
@@ -1156,7 +1156,8 @@ namespace platf::audio {
       // render device, so that capture keeps working when the default device differs
       // from the sink or changes during the session.
       device_t capture_device;
-      if (!requested_sink.empty()) {
+      const bool window_capture = std::getenv("COVIEW_CAPTURE_FILE") != nullptr;
+      if (!window_capture && !requested_sink.empty()) {
         capture_device = get_sink_device(requested_sink);
         if (!capture_device) {
           BOOST_LOG(error) << "Couldn't resolve audio sink ["sv << requested_sink << "] to a capture device"sv;
@@ -1167,7 +1168,13 @@ namespace platf::audio {
       }
 
       if (mic->init(sample_rate, frame_size, channels, continuous_audio, std::move(capture_device))) {
+        if (window_capture) {
+          BOOST_LOG(warning) << "COVIEW: window audio unavailable"sv;
+        }
         return nullptr;
+      }
+      if (window_capture) {
+        BOOST_LOG(info) << "COVIEW: window audio active"sv;
       }
 
       // If this is a virtual sink, set a callback that will change the sink back if it's changed
